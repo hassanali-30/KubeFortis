@@ -31,17 +31,41 @@ def load_documents(path: Path, errors: list[str]) -> list[dict]:
     except yaml.YAMLError as exc:
         error(f"{path.name}: YAML parse error: {exc}", errors)
         return []
-    return [doc for doc in loaded if doc is not None]
+
+    documents = []
+    for index, document in enumerate(loaded, start=1):
+        if document is None:
+            continue
+        if not isinstance(document, dict):
+            error(f"{path.name}: document {index} must be a YAML object", errors)
+            continue
+        documents.append(document)
+    return documents
+
+
+def load_resources(path: Path, errors: list[str]) -> list[str]:
+    try:
+        customization = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        error(f"{path.name}: YAML parse error: {exc}", errors)
+        return []
+    if not isinstance(customization, dict):
+        error(f"{path.name}: kustomization must be a YAML object", errors)
+        return []
+    resources = customization.get("resources", [])
+    if not isinstance(resources, list) or any(not isinstance(name, str) or not name for name in resources):
+        error(f"{path.name}: resources must be an array of nonempty file names", errors)
+        return []
+    if not resources:
+        error(f"{path.name} has no resources", errors)
+    return resources
 
 
 def main() -> int:
     errors: list[str] = []
     warnings: list[str] = []
 
-    customization = yaml.safe_load(KUSTOMIZATION.read_text(encoding="utf-8"))
-    resources = customization.get("resources", [])
-    if not resources:
-        error("kustomization.yaml has no resources", errors)
+    resources = load_resources(KUSTOMIZATION, errors)
 
     missing = [name for name in resources if not (MANIFEST_DIR / name).is_file()]
     for name in missing:
@@ -64,7 +88,12 @@ def main() -> int:
             for required in ("apiVersion", "kind", "metadata"):
                 if required not in doc:
                     error(f"{path.name}: missing {required}", errors)
-            metadata = doc.get("metadata") or {}
+            metadata = doc.get("metadata")
+            if metadata is None:
+                metadata = {}
+            elif not isinstance(metadata, dict):
+                error(f"{path.name}: metadata must be an object", errors)
+                metadata = {}
             kind = str(doc.get("kind", ""))
             name = str(metadata.get("name", ""))
             namespace = str(metadata.get("namespace", "<cluster>"))
@@ -99,20 +128,41 @@ def main() -> int:
         pod_spec = None
         kind = doc.get("kind")
         if kind in {"Deployment", "StatefulSet", "DaemonSet"}:
-            pod_spec = doc.get("spec", {}).get("template", {}).get("spec", {})
-        if not pod_spec:
+            spec = doc.get("spec", {})
+            if not isinstance(spec, dict):
+                error(f"{path.name}: workload spec must be an object", errors)
+                continue
+            template = spec.get("template", {})
+            if not isinstance(template, dict):
+                error(f"{path.name}: pod template must be an object", errors)
+                continue
+            pod_spec = template.get("spec", {})
+            if not isinstance(pod_spec, dict):
+                error(f"{path.name}: pod spec must be an object", errors)
+                continue
+        if not isinstance(pod_spec, dict) or not pod_spec:
             continue
-        for container in pod_spec.get("containers", []):
+        containers = pod_spec.get("containers", [])
+        if not isinstance(containers, list) or any(not isinstance(item, dict) for item in containers):
+            error(f"{path.name}: containers must be an array of objects", errors)
+            continue
+        for container in containers:
             name = container.get("name", "<unnamed>")
             image = str(container.get("image", ""))
             if not image or image.endswith(":latest"):
                 error(f"{path.name}: container {name} uses an unpinned latest image", errors)
             resources_block = container.get("resources", {})
+            if not isinstance(resources_block, dict):
+                error(f"{path.name}: container {name} resources must be an object", errors)
+                resources_block = {}
             if not resources_block.get("requests") or not resources_block.get("limits"):
                 error(f"{path.name}: container {name} lacks requests or limits", errors)
             if not container.get("readinessProbe"):
                 warnings.append(f"{path.name}: container {name} has no readiness probe")
             security = container.get("securityContext", {})
+            if not isinstance(security, dict):
+                error(f"{path.name}: container {name} securityContext must be an object", errors)
+                security = {}
             if security.get("allowPrivilegeEscalation") is not False:
                 error(f"{path.name}: container {name} permits unspecified privilege escalation", errors)
 

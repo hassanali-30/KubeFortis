@@ -129,8 +129,14 @@ def main() -> int:
         kind = doc.get("kind")
         if kind in {"Deployment", "StatefulSet", "DaemonSet"}:
             spec = doc.get("spec", {})
-            template = spec.get("template", {}) if isinstance(spec, dict) else {}
-            pod_spec = template.get("spec", {}) if isinstance(template, dict) else {}
+            if not isinstance(spec, dict):
+                error(f"{path.name}: workload spec must be an object", errors)
+                continue
+            template = spec.get("template", {})
+            if not isinstance(template, dict):
+                error(f"{path.name}: pod template must be an object", errors)
+                continue
+            pod_spec = template.get("spec", {})
             if not isinstance(pod_spec, dict):
                 error(f"{path.name}: pod spec must be an object", errors)
                 continue
